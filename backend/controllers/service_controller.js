@@ -1,33 +1,15 @@
 const Service = require('../models/Service');
 const Worker = require('../models/Worker');
-const mongoose = require('mongoose');
 
 /**
  * Add a new service offering (Worker only)
  */
 exports.addService = async (req, res) => {
-    let session = null;
-    let useTransaction = false;
-
-    try {
-        session = await mongoose.startSession();
-        session.startTransaction();
-        useTransaction = true;
-    } catch (sessionErr) {
-        // Standalone MongoDB without replica set does not support multi-document transactions
-        session = null;
-        useTransaction = false;
-    }
-
     try {
         let { serviceName, description, price, duration, available } = req.body;
 
         // Validate input
         if (!serviceName || !description || price === undefined) {
-            if (useTransaction) {
-                await session.abortTransaction();
-                session.endSession();
-            }
             return res.status(400).json({ success: false, message: 'Missing required fields: serviceName, description, and price are required.' });
         }
 
@@ -35,21 +17,12 @@ exports.addService = async (req, res) => {
         if (duration !== undefined && typeof duration !== 'number') duration = parseInt(duration, 10);
 
         if (!req.worker) {
-            if (useTransaction) {
-                await session.abortTransaction();
-                session.endSession();
-            }
             return res.status(403).json({ success: false, message: 'Only registered workers can create services.' });
         }
 
         // Check if worker exists
-        const workerQuery = Worker.findById(req.worker._id);
-        const worker = useTransaction ? await workerQuery.session(session) : await workerQuery;
+        const worker = await Worker.findById(req.worker._id);
         if (!worker) {
-            if (useTransaction) {
-                await session.abortTransaction();
-                session.endSession();
-            }
             return res.status(404).json({ success: false, message: 'Worker profile not found.' });
         }
 
@@ -62,18 +35,11 @@ exports.addService = async (req, res) => {
             available: available !== undefined ? available : true
         });
 
-        // Save service
-        const savedService = useTransaction ? await newService.save({ session }) : await newService.save();
+        const savedService = await newService.save();
 
         // Update worker's service list
         worker.services.push(savedService._id);
-        if (useTransaction) {
-            await worker.save({ session });
-            await session.commitTransaction();
-            session.endSession();
-        } else {
-            await worker.save();
-        }
+        await worker.save();
 
         return res.status(201).json({
             success: true,
@@ -82,15 +48,6 @@ exports.addService = async (req, res) => {
         });
 
     } catch (error) {
-        if (useTransaction && session) {
-            try {
-                await session.abortTransaction();
-                session.endSession();
-            } catch (abortErr) {
-                // Silent catch on session abort
-            }
-        }
-
         console.error('Error adding service:', error);
         return res.status(500).json({ success: false, message: 'Error adding service.', error: error.message });
     }
